@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Folder → Google Docs Converter</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#677084; --line:#e2e5ea; --accent:#1a73e8; --ok:#188038; --warn:#b06000; --err:#c5221f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  .step { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:50%; background:var(--accent); color:#fff; font-size:12px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .row + .row { margin-top:10px; }
+  label { display:inline-flex; align-items:center; gap:6px; }
+  input[type=text], input[type=number] { padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  input[type=text] { min-width: 420px; flex:1; }
+  input[type=number] { width: 70px; }
+  button { font:inherit; padding:7px 14px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .muted { color:var(--muted); }
+  .pill { padding:2px 8px; border-radius:20px; background:#eef2f8; font-size:12px; }
+  .bar { height:8px; background:#e8eaed; border-radius:4px; overflow:hidden; margin:10px 0 4px; }
+  .bar > div { height:100%; width:0; background:var(--accent); transition: width .2s; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:#fff; }
+  .tablewrap { max-height: 460px; overflow:auto; border:1px solid var(--line); border-radius:6px; }
+  td.path { word-break: break-all; }
+  .s-pending { color:var(--muted); } .s-working { color:var(--accent); } .s-done { color:var(--ok); } .s-skipped { color:var(--warn); } .s-error { color:var(--err); }
+  details summary { cursor:pointer; color:var(--accent); }
+  code { background:#f1f3f4; padding:1px 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Folder → Google Docs Converter</h1>
+  <p class="sub">Pick a local folder. Every <code>.doc</code>, <code>.docx</code> and <code>.pdf</code> in it and its subfolders is uploaded to Google Drive as a Google Doc, keeping the folder structure. Your original files are not changed.</p>
+
+  <section class="card">
+    <h2><span class="step">1</span> Connect to Google Drive</h2>
+    <div class="row">
+      <input type="text" id="clientId" placeholder="OAuth Client ID (xxxx.apps.googleusercontent.com)">
+      <button id="btnSignIn">Sign in with Google</button>
+      <span id="authStatus" class="muted">Not signed in</span>
+    </div>
+    <details style="margin-top:8px"><summary>Where do I get a Client ID?</summary>
+      <p class="muted">See <code>README.md</code> next to this file. In short: Google Cloud Console → new project → enable <b>Google Drive API</b> → OAuth consent screen (External, add yourself as a test user) → Credentials → Create OAuth client ID → <b>Web application</b> → Authorized JavaScript origin <code id="originHint"></code>. The ID is saved in this browser only.</p>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">2</span> Choose a folder</h2>
+    <div class="row">
+      <button id="btnPick" class="secondary">Choose folder…</button>
+      <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
+      <span id="pickStatus" class="muted">No folder selected</span>
+    </div>
+    <div class="row">
+      <span class="muted">File types:</span>
+      <label><input type="checkbox" class="ext" value="docx" checked> .docx</label>
+      <label><input type="checkbox" class="ext" value="doc" checked> .doc</label>
+      <label><input type="checkbox" class="ext" value="pdf" checked> .pdf</label>
+      <label><input type="checkbox" class="ext" value="rtf"> .rtf</label>
+      <label><input type="checkbox" class="ext" value="odt"> .odt</label>
+      <label><input type="checkbox" class="ext" value="txt"> .txt</label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">3</span> Options</h2>
+    <div class="row">
+      <label>Drive folder name <input type="text" id="destName" style="min-width:280px" placeholder="(defaults to “&lt;folder&gt; (Google Docs)”)"></label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="optMirror" checked> Recreate subfolder structure</label>
+      <label><input type="checkbox" id="optSkip" checked> Skip files already converted by an earlier run</label>
+      <label><input type="checkbox" id="optKeepExt"> Keep extension in doc name</label>
+    </div>
+    <div class="row">
+      <label>Parallel uploads <input type="number" id="optConc" min="1" max="8" value="3"></label>
+      <label>PDF OCR language <input type="text" id="optOcr" value="en" style="min-width:60px;width:60px"></label>
+    </div>
+    <p class="muted" style="margin:10px 0 0">The new folder is created at the top of <b>My Drive</b>; move it anywhere afterwards. Re-running into the same folder name resumes and skips finished files.</p>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">4</span> Convert</h2>
+    <div class="row">
+      <button id="btnStart" disabled>Start conversion</button>
+      <button id="btnStop" class="secondary" disabled>Stop</button>
+      <button id="btnCsv" class="secondary" disabled>Download log (CSV)</button>
+      <span id="summary" class="muted"></span>
+    </div>
+    <div class="bar"><div id="progress"></div></div>
+    <div id="destLink" class="muted"></div>
+    <div class="tablewrap" style="margin-top:10px">
+      <table>
+        <thead><tr><th style="width:52%">File</th><th>Size</th><th>Status</th><th>Google Doc</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="4" class="muted">Choose a folder to see the files that will be converted.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const API = 'https://www.googleapis.com/drive/v3';
+  const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+  const FOLDER_MIME = 'application/vnd.google-apps.folder';
+  const GDOC_MIME = 'application/vnd.google-apps.document';
+  const SRC_MIME = {
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    doc: 'application/msword',
+    pdf: 'application/pdf',
+    rtf: 'application/rtf',
+    odt: 'application/vnd.oasis.opendocument.text',
+    txt: 'text/plain',
+  };
+  const MAX_BYTES = 50 * 1024 * 1024; // Google Docs import limit
+
+  const $ = id => document.getElementById(id);
+  const state = { token: null, tokenExp: 0, tokenClient: null, tokenWaiters: [],
+                  rootName: '', entries: [], running: false, stopRequested: false };
+
+  // ---------- Setup ----------
+  $('originHint').textContent = location.origin;
+  $('clientId').value = localStorage.getItem('gdc.clientId') || '';
+  $('clientId').addEventListener('change', () => localStorage.setItem('gdc.clientId', $('clientId').value.trim()));
+  if (location.protocol === 'file:') {
+    $('authStatus').innerHTML = '<span class="s-error">Open this page via the launcher (http://localhost:8765), not as a file — Google sign-in does not work from file://</span>';
+  }
+
+  // ---------- Auth ----------
+  function initTokenClient() {
+    const clientId = $('clientId').value.trim();
+    if (!clientId) { alert('Paste your OAuth Client ID first.'); return false; }
+    if (!window.google?.accounts?.oauth2) { alert('Google sign-in library has not loaded yet. Check your connection and try again.'); return false; }
+    localStorage.setItem('gdc.clientId', clientId);
+    state.tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: SCOPE,
+      callback: resp => {
+        const waiters = state.tokenWaiters.splice(0);
+        if (resp.error) { setAuth(`Sign-in failed: ${resp.error}`, 'error'); waiters.forEach(w => w.reject(new Error(resp.error))); return; }
+        state.token = resp.access_token;
+        state.tokenExp = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+        setAuth('Signed in ✓', 'done');
+        updateButtons();
+        waiters.forEach(w => w.resolve(state.token));
+      },
+      error_callback: err => {
+        const waiters = state.tokenWaiters.splice(0);
+        setAuth(`Sign-in window problem: ${err.type || err.message}`, 'error');
+        waiters.forEach(w => w.reject(new Error(err.type || 'popup error')));
+      },
+    });
+    return true;
+  }
+  function requestToken(prompt) {
+    return new Promise((resolve, reject) => {
+      state.tokenWaiters.push({ resolve, reject });
+      if (state.tokenWaiters.length === 1) state.tokenClient.requestAccessToken({ prompt });
+    });
+  }
+  async function getToken(force = false) {
+    if (!force && state.token && Date.now() < state.tokenExp - 120000) return state.token;
+    if (!state.tokenClient) throw new Error('Not signed in');
+    setAuth('Refreshing sign-in…', 'working');
+    return requestToken('');
+  }
+  function setAuth(msg, cls) { $('authStatus').innerHTML = `<span class="s-${cls}">${esc(msg)}</span>`; }
+  $('btnSignIn').addEventListener('click', () => { if (initTokenClient()) requestToken('consent').catch(() => {}); });
+
+  // ---------- Folder picking ----------
+  const selectedExts = () => new Set([...document.querySelectorAll('.ext:checked')].map(c => c.value));
+  const extOf = name => (name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
+  const isJunk = name => name.startsWith('~$') || name.startsWith('.') || name.toLowerCase() === 'thumbs.db';
+
+  $('btnPick').addEventListener('click', async () => {
+    if (window.showDirectoryPicker) {
+      try {
+        const dir = await window.showDirectoryPicker({ mode: 'read' });
+        $('pickStatus').textContent = 'Scanning…';
+        const all = [];
+        await walk(dir, [], all);
+        setEntries(dir.name, all);
+      } catch (e) { if (e.name !== 'AbortError') alert('Could not read folder: ' + e.message); }
+    } else {
+      $('dirInput').click();
+    }
+  });
+  $('dirInput').addEventListener('change', e => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    const rootName = files[0].webkitRelativePath.split('/')[0];
+    const all = files.map(f => {
+      const parts = f.webkitRelativePath.split('/').slice(1);
+      return { name: f.name, dirs: parts.slice(0, -1), size: f.size, getFile: async () => f };
+    });
+    setEntries(rootName, all);
+  });
+  async function walk(dirHandle, dirs, out) {
+    for await (const [name, handle] of dirHandle.entries()) {
+      if (handle.kind === 'directory') { if (!name.startsWith('.')) await walk(handle, [...dirs, name], out); }
+      else {
+        const f = await handle.getFile();
+        out.push({ name, dirs, size: f.size, getFile: () => handle.getFile() });
+      }
+    }
+  }
+  let allScanned = [];
+  function setEntries(rootName, all) {
+    state.rootName = rootName;
+    allScanned = all;
+    applyFilter();
+  }
+  document.querySelectorAll('.ext').forEach(c => c.addEventListener('change', () => { if (!state.running && allScanned.length) applyFilter(); }));
+  function applyFilter() {
+    const exts = selectedExts();
+    state.entries = allScanned
+      .filter(e => exts.has(extOf(e.name)) && !isJunk(e.name))
+      .map(e => ({ ...e, path: [...e.dirs, e.name].join('/'), ext: extOf(e.name), status: 'pending', note: '', link: '' }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const counts = {};
+    state.entries.forEach(e => counts[e.ext] = (counts[e.ext] || 0) + 1);
+    const countTxt = Object.entries(counts).map(([k, v]) => `${v} .${k}`).join(', ') || 'no matching files';
+    $('pickStatus').innerHTML = `<b>${esc(state.rootName)}</b> — ${state.entries.length} file(s) to convert <span class="pill">${esc(countTxt)}</span>`;
+    if (!$('destName').value) $('destName').placeholder = `${state.rootName} (Google Docs)`;
+    renderTable();
+    updateButtons();
+  }
+
+  // ---------- Table ----------
+  function renderTable() {
+    if (!state.entries.length) { $('rows').innerHTML = '<tr><td colspan="4" class="muted">No matching files.</td></tr>'; return; }
+    $('rows').innerHTML = state.entries.map((e, i) => `<tr id="r${i}">${rowHtml(e)}</tr>`).join('');
+  }
+  function rowHtml(e) {
+    const label = { pending: 'Waiting', working: 'Converting…', done: 'Converted', skipped: 'Skipped', error: 'Failed' }[e.status];
+    return `<td class="path">${esc(e.path)}</td><td>${fmtSize(e.size)}</td>` +
+      `<td class="s-${e.status}">${label}${e.note ? `<br><span class="muted">${esc(e.note)}</span>` : ''}</td>` +
+      `<td>${e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener">Open</a>` : ''}</td>`;
+  }
+  function updateRow(i) { const tr = $('r' + i); if (tr) tr.innerHTML = rowHtml(state.entries[i]); updateProgress(); }
+  function updateProgress() {
+    const n = state.entries.length, c = {};
+    state.entries.forEach(e => c[e.status] = (c[e.status] || 0) + 1);
+    const finished = (c.done || 0) + (c.skipped || 0) + (c.error || 0);
+    $('progress').style.width = n ? (100 * finished / n) + '%' : '0';
+    $('summary').textContent = n ? `${finished}/${n} — ${c.done || 0} converted, ${c.skipped || 0} skipped, ${c.error || 0} failed` : '';
+  }
+  function updateButtons() {
+    $('btnStart').disabled = state.running || !state.token || !state.entries.length;
+    $('btnStop').disabled = !state.running;
+    $('btnPick').disabled = state.running;
+    $('btnCsv').disabled = !state.entries.some(e => e.status !== 'pending');
+  }
+
+  // ---------- Drive API helpers ----------
+  async function driveFetch(url, opts = {}, attempt = 0) {
+    const token = await getToken();
+    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + token } });
+    if (res.ok) return res.json();
+    let body = {}; try { body = await res.json(); } catch {}
+    const reason = body?.error?.errors?.[0]?.reason || '';
+    const msg = body?.error?.message || res.statusText;
+    if (res.status === 401 && attempt < 1) { state.token = null; return driveFetch(url, opts, attempt + 1); }
+    const retryable = [429, 500, 502, 503, 504].includes(res.status) ||
+      (res.status === 403 && /rateLimitExceeded|userRateLimitExceeded|backendError/.test(reason));
+    if (retryable && attempt < 6) {
+      await sleep(Math.min(32000, 1000 * 2 ** attempt) + Math.random() * 1000);
+      return driveFetch(url, opts, attempt + 1);
+    }
+    throw new Error(`${res.status} ${msg}`);
+  }
+  const q = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  async function findFolder(name, parentId) {
+    const query = `name='${q(name)}' and mimeType='${FOLDER_MIME}' and '${parentId}' in parents and trashed=false`;
+    const r = await driveFetch(`${API}/files?q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=1&spaces=drive`);
+    return r.files?.[0]?.id || null;
+  }
+  async function createFolder(name, parentId) {
+    const r = await driveFetch(`${API}/files?fields=id,webViewLink`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId] }),
+    });
+    return r;
+  }
+  const folderCache = new Map();
+  function ensureFolder(dirs, rootId) {
+    const key = dirs.join('/');
+    if (!dirs.length) return Promise.resolve(rootId);
+    if (!folderCache.has(key)) {
+      folderCache.set(key, (async () => {
+        const parentId = await ensureFolder(dirs.slice(0, -1), rootId);
+        const name = dirs[dirs.length - 1];
+        return (await findFolder(name, parentId)) || (await createFolder(name, parentId)).id;
+      })());
+      folderCache.get(key).catch(() => folderCache.delete(key));
+    }
+    return folderCache.get(key);
+  }
+  async function hashPath(path) {
+    const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(path.toLowerCase()));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function findConverted(hash) {
+    const query = `appProperties has { key='gdcSrc' and value='${hash}' } and trashed=false`;
+    const r = await driveFetch(`${API}/files?q=${encodeURIComponent(query)}&fields=files(id,webViewLink)&pageSize=1&spaces=drive`);
+    return r.files?.[0] || null;
+  }
+  async function uploadAsDoc(entry, parentId, hash, opts) {
+    const file = await entry.getFile();
+    const name = opts.keepExt ? entry.name : entry.name.replace(/\.[^.]+$/, '');
+    const meta = { name, mimeType: GDOC_MIME, parents: [parentId], appProperties: { gdcSrc: hash },
+                   description: `Converted from ${entry.path}` };
+    const boundary = 'gdc' + Math.random().toString(36).slice(2);
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+      `--${boundary}\r\nContent-Type: ${SRC_MIME[entry.ext] || 'application/octet-stream'}\r\n\r\n`,
+      file,
+      `\r\n--${boundary}--`,
+    ]);
+    const params = new URLSearchParams({ uploadType: 'multipart', fields: 'id,name,webViewLink' });
+    if (entry.ext === 'pdf' && opts.ocr) params.set('ocrLanguage', opts.ocr);
+    return driveFetch(`${UPLOAD}?${params}`, {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
+    });
+  }
+
+  // ---------- Run ----------
+  $('btnStart').addEventListener('click', run);
+  $('btnStop').addEventListener('click', () => { state.stopRequested = true; $('btnStop').disabled = true; $('summary').textContent += ' — stopping after current files…'; });
+
+  async function run() {
+    const opts = {
+      mirror: $('optMirror').checked, skip: $('optSkip').checked, keepExt: $('optKeepExt').checked,
+      conc: Math.max(1, Math.min(8, Number($('optConc').value) || 3)), ocr: $('optOcr').value.trim(),
+    };
+    const destName = $('destName').value.trim() || `${state.rootName} (Google Docs)`;
+    state.running = true; state.stopRequested = false; folderCache.clear();
+    state.entries.forEach(e => { if (e.status !== 'done' && e.status !== 'skipped') { e.status = 'pending'; e.note = ''; } });
+    renderTable(); updateButtons(); updateProgress();
+
+    let rootId;
+    try {
+      rootId = await findFolder(destName, 'root');
+      if (!rootId) rootId = (await createFolder(destName, 'root')).id;
+      $('destLink').innerHTML = `Destination: <a href="https://drive.google.com/drive/folders/${rootId}" target="_blank" rel="noopener">My Drive / ${esc(destName)}</a>`;
+    } catch (e) {
+      alert('Could not create the destination folder in Drive: ' + e.message);
+      state.running = false; updateButtons(); return;
+    }
+
+    let next = 0;
+    const worker = async () => {
+      while (!state.stopRequested) {
+        const i = next++;
+        if (i >= state.entries.length) return;
+        const e = state.entries[i];
+        if (e.status === 'done' || e.status === 'skipped') continue;
+        e.status = 'working'; updateRow(i);
+        try {
+          if (e.size === 0) { e.status = 'skipped'; e.note = 'Empty file'; continue; }
+          if (e.size > MAX_BYTES) { e.status = 'skipped'; e.note = 'Over 50 MB (Google Docs import limit)'; continue; }
+          const hash = await hashPath(e.path);
+          if (opts.skip) {
+            const existing = await findConverted(hash);
+            if (existing) { e.status = 'skipped'; e.note = 'Already converted'; e.link = existing.webViewLink; continue; }
+          }
+          const parentId = opts.mirror ? await ensureFolder(e.dirs, rootId) : rootId;
+          const r = await uploadAsDoc(e, parentId, hash, opts);
+          e.status = 'done'; e.link = r.webViewLink || `https://docs.google.com/document/d/${r.id}/edit`;
+        } catch (err) {
+          e.status = 'error'; e.note = err.message;
+        } finally {
+          updateRow(i); updateButtons();
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: opts.conc }, worker));
+    state.entries.forEach((e, i) => { if (e.status === 'working') { e.status = 'pending'; updateRow(i); } });
+    state.running = false; updateButtons(); updateProgress();
+    if (state.stopRequested) $('summary').textContent += ' — stopped. Press Start to resume.';
+    else if (state.entries.some(e => e.status === 'error')) $('summary').textContent += ' — press Start again to retry failures.';
+  }
+
+  // ---------- CSV ----------
+  $('btnCsv').addEventListener('click', () => {
+    const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Source path', 'Size (bytes)', 'Status', 'Note', 'Google Doc URL'].map(cell).join(',')]
+      .concat(state.entries.map(e => [e.path, e.size, e.status, e.note, e.link].map(cell).join(',')));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }));
+    a.download = `${state.rootName || 'conversion'}-log.csv`;
+    a.click(); URL.revokeObjectURL(a.href);
+  });
+
+  // ---------- Utils ----------
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function fmtSize(b) { return b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB'; }
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  window.addEventListener('beforeunload', e => { if (state.running) { e.preventDefault(); e.returnValue = ''; } });
+})();
+</script>
+</body>
+</html>
